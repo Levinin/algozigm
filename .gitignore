@@ -1,0 +1,6 @@
+zig-out/
+dist/
+__pycache__/
+.pytest_cache/
+.zig-cache/
+*.so
