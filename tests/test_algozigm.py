@@ -8,16 +8,16 @@ g: Dict = {
     'multigraph': False,
     'graph': {},
     'nodes': [
-        {'id': 1},
-        {'id': 2},
-        {'id': 3},
+        {'id': 1, "value": 0, "whatever": "a"},
+        {'id': 2, "value": 0},
+        {'id': 3, "value": 0},
     ],
     'edges': [
         {'reward': -1, 'source': 1, 'target': 2},
         {'reward': -2, 'source': 2, 'target': 1},
 
         {'reward': -3, 'source': 2, 'target': 3},
-        {'reward': -4, 'source': 3, 'target': 2},
+        {'reward': -4, 'source': 3, 'target': 2, "whatever": "b"},
     ]
 }
 

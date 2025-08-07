@@ -10,6 +10,7 @@ const G = struct {
     multigraph: bool,
     nodes: []struct {
         id: i64,
+        value: f64,
     },
     edges: []struct {
         reward: f64,
@@ -36,20 +37,25 @@ fn build_json_return(allocator: std.mem.Allocator, local_graph: G) ![]const u8 {
 }
 
 // Split out the graph so connections and rewards are more easily accessed through hash maps.
-fn split_out_connections_rewards(gpa: std.mem.Allocator, arena: std.mem.Allocator, local_graph: G) !struct { std.AutoHashMap(i64, std.ArrayList(i64)), std.AutoHashMap([2]i64, f64) } {
+fn split_out_connections_rewards(gpa: std.mem.Allocator, arena: std.mem.Allocator, local_graph: G) !struct { std.AutoHashMap(i64, std.ArrayList(i64)), std.AutoHashMap([2]i64, f64), std.AutoHashMap(i64, f64) } {
     var connections = std.AutoHashMap(i64, std.ArrayList(i64)).init(gpa);
     var rewards = std.AutoHashMap([2]i64, f64).init(gpa);
+    var values = std.AutoHashMap(i64, f64).init(gpa);
     // Use the list of nodes to add entries into the connections map for each node and init the arraylists.
     // There should be no duplicate node ids.
     for (local_graph.nodes) |n| {
-        const response = try connections.getOrPut(n.id);
-        if (response.found_existing) {
+        const c_response = try connections.getOrPut(n.id);
+        const v_response = try values.getOrPut(n.id);
+        if (c_response.found_existing) {
             std.debug.print("ERROR: Duplicate node {d} found during hash map creation.", .{n.id});
             std.process.exit(1);
         }
-        // const al = try arena.create(std.ArrayList(i64));
-        // response.value_ptr.* = al;
-        response.value_ptr.* = std.ArrayList(i64).init(arena);
+        if (v_response.found_existing) {
+            std.debug.print("ERROR: Duplicate node {d} found during hash map creation.", .{n.id});
+            std.process.exit(1);
+        }
+        c_response.value_ptr.* = std.ArrayList(i64).init(arena);
+        v_response.value_ptr.* = n.value;
     }
 
     // Cycle through the edges and populate the connections and rewards hashmaps
@@ -72,7 +78,7 @@ fn split_out_connections_rewards(gpa: std.mem.Allocator, arena: std.mem.Allocato
         r_response.value_ptr.* = e.reward;
     }
 
-    return .{ connections, rewards };
+    return .{ connections, rewards, values };
 }
 
 pub fn _astar_search(args: struct { graph: py.PyString(root), start: i64, goal: i64, minimise: bool }) !py.PyString(root) {
@@ -90,12 +96,64 @@ pub fn _astar_search(args: struct { graph: py.PyString(root), start: i64, goal: 
     // Send the new struct to build hashmaps for the connections and rewards.
     //Memory
     var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator); // For arraylists in the hashmaps. Allows deinit locally.
-    const arena_allocator = arena.allocator();
     defer arena.deinit();
+    const arena_allocator = arena.allocator();
     // Hashmaps
-    var connections, var rewards = try split_out_connections_rewards(gpa, arena_allocator, local_graph);
+    var connections, var rewards, var values = try split_out_connections_rewards(gpa, arena_allocator, local_graph);
     defer connections.deinit();
     defer rewards.deinit();
+    defer values.deinit();
+
+    // Set up A* variables such as closed list.
+    var open_list = std.ArrayList(i64).init(gpa);
+    defer open_list.deinit();
+    var closed_list = std.ArrayList(i64).init(gpa);
+    defer closed_list.deinit();
+    var costs = std.AutoHashMap(i64, f64).init(gpa);
+    defer costs.deinit();
+    var parents = std.AutoHashMap(i64, i64).init(gpa);
+    defer parents.deinit();
+
+    parents.put(args.start, -1); // Set the first parent.
+    open_list.append(args.start);
+    var current_node = args.start;
+
+    while (true) {
+        // Pop from the open list until we find a node not in the closed list.
+        while (open_list.len > 0) {
+            const next_node = try open_list.orderedRemove(0);
+            var in_closed: bool = false;
+            for (closed_list) |cn| {
+                if (next_node == cn) {
+                    in_closed = true;
+                    break;
+                }
+            }
+            if (!in_closed) {
+                try closed_list.append(current_node);
+                current_node = next_node;
+            }
+        }
+
+        // Expand the node
+        const expanded_nodes = std.ArrayList(i64).init(gpa);
+        defer expanded_nodes.deinit();
+        expanded_nodes = try connections.get(current_node);
+
+        // Cycle through the expanded nodes and skip if in the closed list
+        for (expanded_nodes) |exp| {
+            var in_closed: bool = false;
+            for (closed_list) |cn| {
+                if (exp == cn) {
+                    in_closed = true;
+                    break;
+                }
+            }
+            if (in_closed) {
+                continue;
+            }
+        }
+    }
 
     const returnString: []const u8 = try build_json_return(gpa, local_graph);
     defer gpa.free(returnString);
@@ -108,26 +166,26 @@ comptime {
 }
 
 // ////////////////////////////////////////////
-
 // TESTS
-test "parse json" {
-    const g =
-        \\{"directed": false,
-        \\ "multigraph": false,
-        \\ "graph": {},
-        \\ "nodes": [
-        \\     {"id": 1},
-        \\     {"id": 2},
-        \\     {"id": 3}
-        \\ ],
-        \\ "edges": [
-        \\     {"reward": -1, "source": 1, "target": 2},
-        \\     {"reward": -2, "source": 2, "target": 1},
-        \\     {"reward": -3, "source": 2, "target": 3},
-        \\     {"reward": -4, "source": 3, "target": 2}
-        \\ ]}
-    ;
 
+const g =
+    \\{"directed": false,
+    \\ "multigraph": false,
+    \\ "graph": {},
+    \\ "nodes": [
+    \\     {"id": 1, "value": 0},
+    \\     {"id": 2, "value": 1},
+    \\     {"id": 3, "value": 2, "whatever": "b"}
+    \\ ],
+    \\ "edges": [
+    \\     {"reward": -1, "source": 1, "target": 2},
+    \\     {"reward": -2, "source": 2, "target": 1},
+    \\     {"reward": -3, "source": 2, "target": 3},
+    \\     {"reward": -4, "source": 3, "target": 2, "whatever": "b"}
+    \\ ]}
+;
+
+test "parse json" {
     const p = try parse_json(std.testing.allocator, g);
     defer p.deinit();
     const l = p.value;
@@ -139,23 +197,6 @@ test "parse json" {
 }
 
 test "build json" {
-    const g =
-        \\{"directed": false,
-        \\ "multigraph": false,
-        \\ "graph": {},
-        \\ "nodes": [
-        \\     {"id": 1},
-        \\     {"id": 2},
-        \\     {"id": 3}
-        \\ ],
-        \\ "edges": [
-        \\     {"reward": -1, "source": 1, "target": 2},
-        \\     {"reward": -2, "source": 2, "target": 1},
-        \\     {"reward": -3, "source": 2, "target": 3},
-        \\     {"reward": -4, "source": 3, "target": 2}
-        \\ ]}
-    ;
-
     const p = try parse_json(std.testing.allocator, g);
     defer p.deinit();
     const l = p.value;
@@ -171,22 +212,6 @@ test "build json" {
 }
 
 test "connections and rewards" {
-    const g =
-        \\{"directed": false,
-        \\ "multigraph": false,
-        \\ "graph": {},
-        \\ "nodes": [
-        \\     {"id": 1},
-        \\     {"id": 2},
-        \\     {"id": 3}
-        \\ ],
-        \\ "edges": [
-        \\     {"reward": -1, "source": 1, "target": 2},
-        \\     {"reward": -2, "source": 2, "target": 1},
-        \\     {"reward": -3, "source": 2, "target": 3},
-        \\     {"reward": -4, "source": 3, "target": 2}
-        \\ ]}
-    ;
 
     // Convert the json into a struct
     const parsed = try parse_json(std.testing.allocator, g);
@@ -199,9 +224,10 @@ test "connections and rewards" {
     const arena_allocator = arena.allocator();
     defer arena.deinit();
 
-    var connections, var rewards = try split_out_connections_rewards(std.testing.allocator, arena_allocator, local_graph);
+    var connections, var rewards, var values = try split_out_connections_rewards(std.testing.allocator, arena_allocator, local_graph);
     defer connections.deinit();
     defer rewards.deinit();
+    defer values.deinit();
 
     try std.testing.expect(rewards.get(.{ 1, 2 }) == -1);
     try std.testing.expect(rewards.get(.{ 3, 2 }) == -4);

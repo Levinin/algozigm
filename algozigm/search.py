@@ -45,11 +45,14 @@ def astar_search(graph: str, start: int, goal: int, minimise: bool = True) -> st
     assert len(j.get('edges')) >= len(j.get('nodes')), "ERROR: Fewer edges than nodes in graph."
 
     for n in j.get('nodes', []):
-        assert all([k == 'id' for k, v in n.items()]), f"ERROR: Malformed id label {n}."
-        assert all([isinstance(v, int) for k, v in n.items()]), f"ERROR: Non int node id in graph {n}. Change to int and try again."
+        assert any([k == 'id' for k, v in n.items()]), f"ERROR: Malformed id label {n}."
+        assert any([k == 'value' for k, v in n.items()]), f"ERROR: Malformed id label {n}."
+        assert all([isinstance(v, int) or k not in ['id', 'value'] for k, v in n.items()]), f"ERROR: Non int node id in graph {n}. Change to int and try again."
 
     for e in j.get('edges', []):
-        assert all([k in ['reward', 'source', 'target'] for k, v in e.items()]), f"ERROR: Malformed edge {e}."
-        assert all([isinstance(v, int) for k, v in e.items()]), f"ERROR: Non integer value in graph {e}. Change to int and try again."
+        assert any([k == 'reward' for k, v in e.items()]), f"ERROR: Malformed edge {e}."
+        assert any([k == 'source' for k, v in e.items()]), f"ERROR: Malformed edge {e}."
+        assert any([k == 'target' for k, v in e.items()]), f"ERROR: Malformed edge {e}."
+        assert all([isinstance(v, int) or k not in ['reward', 'source', 'target'] for k, v in e.items()]), f"ERROR: Non integer value in graph {e}. Change to int and try again."
 
     return _astar_search(graph, start, goal, minimise)
