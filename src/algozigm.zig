@@ -95,18 +95,6 @@ fn costCompare(context: Context, a: cost, b: cost) std.math.Order {
     return std.math.order(a.f, b.f).invert();
 }
 
-fn in_hashmap(node: i64, hashmap: std.AutoHashMap(i64, f64)) bool {
-    var in: bool = false;
-    var iter = hashmap.keyIterator();
-    while (iter.next()) |cn| {
-        if (node == cn.*) {
-            in = true;
-            break;
-        }
-    }
-    return in;
-}
-
 fn in_list(node: i64, list: std.ArrayList(i64)) bool {
     var in: bool = false;
     for (list.items) |cn| {
@@ -199,7 +187,7 @@ pub fn _astar_search(args: struct { graph: py.PyString(root), start: i64, goal: 
 
             const new_g: f64 = next_node.g + g_costs.get([2]i64{ current_node, on }).?;
             const new_h: f64 = h_costs.get(on).?;
-            if (!in_hashmap(on, best_f) or
+            if (best_f.get(on) == null or
                 (new_g + new_h < best_f.get(on).? and args.minimise) or
                 (new_g + new_h > best_f.get(on).? and !args.minimise))
             {
