@@ -30,8 +30,9 @@ fn parse_json(allocator: std.mem.Allocator, graph: []const u8) !std.json.Parsed(
 }
 
 // Modify this once we have the actual values to build into a json string. For now we make sure values pass correctly.
-fn build_json_return(allocator: std.mem.Allocator, local_graph: G) ![]const u8 {
-    const v = .{ .path = &[_]i64{ 1, 2, 3, 4, 5 }, .hops = 3, .cost = 22.5, .success = local_graph.directed };
+// gpa, best_f.get(path.items[-1]).?, path.items.len, path, path.items[-1] == args.goal
+fn build_json_return(allocator: std.mem.Allocator, path_cost: f64, hops: usize, path: std.ArrayList(i64), success: bool) ![]const u8 {
+    const v = .{ .path = path.items, .hops = hops, .cost = path_cost, .success = success };
     const jsonString = try std.json.stringifyAlloc(allocator, v, .{});
     return jsonString;
 }
@@ -81,8 +82,55 @@ fn split_out_connections_rewards(gpa: std.mem.Allocator, arena: std.mem.Allocato
     return .{ connections, rewards, values };
 }
 
+// Cost and comparison function for ordered queue used in A*
+const Context = struct {
+    minimise: bool,
+};
+
+const cost = struct { node: i64, f: f64, g: f64, h: f64 };
+fn costCompare(context: Context, a: cost, b: cost) std.math.Order {
+    if (context.minimise) {
+        return std.math.order(a.f, b.f);
+    }
+    return std.math.order(a.f, b.f).invert();
+}
+
+fn in_hashmap(node: i64, hashmap: std.AutoHashMap(i64, f64)) bool {
+    var in: bool = false;
+    var iter = hashmap.keyIterator();
+    while (iter.next()) |cn| {
+        if (node == cn.*) {
+            in = true;
+            break;
+        }
+    }
+    return in;
+}
+
+fn in_list(node: i64, list: std.ArrayList(i64)) bool {
+    var in: bool = false;
+    for (list.items) |cn| {
+        if (node == cn) {
+            in = true;
+            break;
+        }
+    }
+    return in;
+}
+
+fn in_queue(node: i64, list: std.PriorityQueue(cost, Context, costCompare)) bool {
+    var in: bool = false;
+    for (list.items) |cn| {
+        if (node == cn.node) {
+            in = true;
+            break;
+        }
+    }
+    return in;
+}
+
 pub fn _astar_search(args: struct { graph: py.PyString(root), start: i64, goal: i64, minimise: bool }) !py.PyString(root) {
-    print("We want to start at {d} .", .{args.start});
+    print("We want to start at {d} and get to {d}. Cost minimisation is {}.\n", .{ args.start, args.goal, args.minimise });
 
     // Set the main allocator.
     var general_purpose_allocator: std.heap.GeneralPurposeAllocator(.{}) = .init;
@@ -95,67 +143,88 @@ pub fn _astar_search(args: struct { graph: py.PyString(root), start: i64, goal: 
 
     // Send the new struct to build hashmaps for the connections and rewards.
     //Memory
-    var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator); // For arraylists in the hashmaps. Allows deinit locally.
+    var arena = std.heap.ArenaAllocator.init(std.heap.page_allocator); // For arraylists in the hashmaps. Allows deinit locally here.
     defer arena.deinit();
     const arena_allocator = arena.allocator();
     // Hashmaps
-    var connections, var rewards, var values = try split_out_connections_rewards(gpa, arena_allocator, local_graph);
+    var connections, var g_costs, var h_costs = try split_out_connections_rewards(gpa, arena_allocator, local_graph);
     defer connections.deinit();
-    defer rewards.deinit();
-    defer values.deinit();
+    defer g_costs.deinit();
+    defer h_costs.deinit();
 
-    // Set up A* variables such as closed list.
-    var open_list = std.ArrayList(i64).init(gpa);
-    defer open_list.deinit();
+    // Set up A* variables such as queue and closed list.
+    const context = Context{ .minimise = args.minimise };
+    var pq = std.PriorityQueue(cost, Context, costCompare).init(gpa, context);
+    defer pq.deinit();
     var closed_list = std.ArrayList(i64).init(gpa);
     defer closed_list.deinit();
-    var costs = std.AutoHashMap(i64, f64).init(gpa);
-    defer costs.deinit();
+    var best_f = std.AutoHashMap(i64, f64).init(gpa);
+    defer best_f.deinit();
     var parents = std.AutoHashMap(i64, i64).init(gpa);
     defer parents.deinit();
+    var path = std.ArrayList(i64).init(gpa);
+    defer path.deinit();
 
-    parents.put(args.start, -1); // Set the first parent.
-    open_list.append(args.start);
     var current_node = args.start;
+    try parents.put(args.start, -1); // Set the first parent.
+    try pq.add(.{ .node = args.start, .f = 0, .g = 0, .h = 0 });
+    try best_f.put(args.start, 0);
 
-    while (true) {
+    while (pq.count() > 0) {
         // Pop from the open list until we find a node not in the closed list.
-        while (open_list.len > 0) {
-            const next_node = try open_list.orderedRemove(0);
-            var in_closed: bool = false;
-            for (closed_list) |cn| {
-                if (next_node == cn) {
-                    in_closed = true;
-                    break;
-                }
-            }
-            if (!in_closed) {
-                try closed_list.append(current_node);
-                current_node = next_node;
-            }
+        const next_node = pq.remove();
+        current_node = next_node.node;
+
+        // Goal found, stop looking.
+        if (current_node == args.goal) {
+            break;
         }
 
+        // Not goal so let's see if we can find it in the closed list.
+        if (in_list(current_node, closed_list)) {
+            continue;
+        }
+        try closed_list.append(current_node);
+
         // Expand the node
-        const expanded_nodes = std.ArrayList(i64).init(gpa);
+        var expanded_nodes = std.ArrayList(i64).init(gpa);
         defer expanded_nodes.deinit();
-        expanded_nodes = try connections.get(current_node);
+        expanded_nodes = connections.get(current_node).?;
 
         // Cycle through the expanded nodes and skip if in the closed list
-        for (expanded_nodes) |exp| {
-            var in_closed: bool = false;
-            for (closed_list) |cn| {
-                if (exp == cn) {
-                    in_closed = true;
-                    break;
-                }
-            }
-            if (in_closed) {
+        for (expanded_nodes.items) |on| {
+            if (in_list(on, closed_list)) {
                 continue;
+            }
+
+            const new_g: f64 = next_node.g + g_costs.get([2]i64{ current_node, on }).?;
+            const new_h: f64 = h_costs.get(on).?;
+            if (!in_hashmap(on, best_f) or
+                (new_g + new_h < best_f.get(on).? and args.minimise) or
+                (new_g + new_h > best_f.get(on).? and !args.minimise))
+            {
+                try pq.add(.{ .node = on, .f = new_g + new_h, .g = new_g, .h = new_h });
+                try best_f.put(on, new_g + new_h);
+                try parents.put(on, current_node);
             }
         }
     }
 
-    const returnString: []const u8 = try build_json_return(gpa, local_graph);
+    // Find the path
+    while (current_node != -1) {
+        try path.append(current_node);
+        current_node = parents.get(current_node).?;
+    }
+
+    const iters: usize = @divFloor(path.items.len, 2);
+    for (0..iters) |i| {
+        const j = path.items.len - i - 1;
+        const tmp = path.items[i];
+        path.items[i] = path.items[j];
+        path.items[j] = tmp;
+    }
+
+    const returnString: []const u8 = try build_json_return(gpa, best_f.get(path.items[path.items.len - 1]).?, path.items.len, path, path.items[path.items.len - 1] == args.goal);
     defer gpa.free(returnString);
 
     return py.PyString(root).create(returnString);
@@ -197,11 +266,10 @@ test "parse json" {
 }
 
 test "build json" {
-    const p = try parse_json(std.testing.allocator, g);
-    defer p.deinit();
-    const l = p.value;
-
-    const json_string = try build_json_return(std.testing.allocator, l);
+    var path = std.ArrayList(i64).init(std.testing.allocator);
+    defer path.deinit();
+    try path.appendSlice(&[5]i64{ 1, 2, 3, 4, 5 });
+    const json_string = try build_json_return(std.testing.allocator, 2.25e1, 3, path, false);
     defer std.testing.allocator.free(json_string);
 
     const expected =

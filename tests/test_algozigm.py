@@ -26,7 +26,7 @@ def test_astar_search():
     s = astar_search(json_graph, 1, 3, True)
     o = json.loads(s)
 
-    assert o['path'] == [1,2,3,4,5]
+    assert o['path'] == [1,2,3]
     assert o['hops'] == 3
-    assert o['cost'] == 22.5
-    assert o['success'] == False
+    assert o['cost'] == -4
+    assert o['success'] == True
